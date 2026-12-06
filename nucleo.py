@@ -8,9 +8,13 @@ PNCP = "https://pncp.gov.br/api/consulta/v1/contratacoes"
 UA = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0) LicitacoesApp/1.0",
       "Accept": "application/json"}
 
+# Modalidades da Lei 14.133/2021, com os códigos usados pelo PNCP.
+# Tomada de preços e convite eram da Lei 8.666 e foram extintas; não existem no PNCP.
 MODALIDADES = {4: "Concorrência eletrônica", 5: "Concorrência presencial",
                6: "Pregão eletrônico", 7: "Pregão presencial", 8: "Dispensa",
-               9: "Inexigibilidade", 12: "Credenciamento"}
+               9: "Inexigibilidade", 12: "Credenciamento", 3: "Concurso",
+               2: "Diálogo competitivo", 11: "Pré-qualificação",
+               10: "Manifestação de interesse", 1: "Leilão eletrônico", 13: "Leilão presencial"}
 MODALIDADES_PADRAO = [4, 5, 6, 7, 8, 12]
 
 UFS = ["AC", "AL", "AM", "AP", "BA", "CE", "DF", "ES", "GO", "MA", "MG", "MS", "MT",
@@ -85,7 +89,11 @@ def formatar_cnae(c):
 # ---------------------------------------------------------------- Filtro
 
 class Filtro:
-    def __init__(self, grupos, extras=(), ufs=("BA",), cidades=(), excluir=()):
+    def __init__(self, grupos, extras=(), ufs=("BA",), cidades=(), excluir=(),
+                 modalidades=None, srp="todos"):
+        """srp: "todos", "so_srp" (só registro de preços / Ata) ou "sem_srp"."""
+        self.modalidades = list(modalidades or MODALIDADES_PADRAO)
+        self.srp = srp
         self.grupos = list(grupos)
         self.extras = [x.strip() for x in extras if x.strip()]
         self.ufs = [u.upper() for u in ufs]
@@ -101,11 +109,16 @@ class Filtro:
 
     def para_dict(self):
         return {"grupos": self.grupos, "extras": self.extras, "ufs": self.ufs,
+                "modalidades": self.modalidades, "srp": self.srp,
                 "cidades": sorted(self.cidades)}
 
     def avaliar(self, item):
         """Retorna (grupo, palavras) se a licitação serve, senão None."""
         uo = item.get("unidadeOrgao") or {}
+        if self.srp == "so_srp" and not item.get("srp"):
+            return None
+        if self.srp == "sem_srp" and item.get("srp"):
+            return None
         if self.cidades and normalizar(uo.get("municipioNome")).strip() not in self.cidades:
             return None
         texto = normalizar(f"{item.get('objetoCompra')} {item.get('informacaoComplementar') or ''}")
@@ -140,6 +153,7 @@ def resumir(item, grupo, palavras):
         "encerramento": (item.get("dataEncerramentoProposta") or "")[:16].replace("T", " "),
         "link": f"https://pncp.gov.br/app/editais/{cnpj}/{ano}/{seq}",
         "origem": item.get("linkSistemaOrigem") or "",
+        "srp": bool(item.get("srp")),
     }
 
 
@@ -161,11 +175,11 @@ def _paginar(endpoint, base, progresso, parar):
         time.sleep(1.2)
 
 
-def buscar_abertas(filtro, modalidades=MODALIDADES_PADRAO, progresso=None, parar=None):
+def buscar_abertas(filtro, modalidades=None, progresso=None, parar=None):
     """Todas as licitações com propostas abertas hoje (varredura completa)."""
     vistos = set()
     for uf in filtro.ufs:
-        for m in modalidades:
+        for m in modalidades or filtro.modalidades:
             base = {"dataFinal": "20991231", "codigoModalidadeContratacao": m, "uf": uf}
             for it in _paginar("proposta", base, progresso, parar):
                 r = filtro.avaliar(it)
@@ -174,12 +188,12 @@ def buscar_abertas(filtro, modalidades=MODALIDADES_PADRAO, progresso=None, parar
                     yield resumir(it, *r)
 
 
-def buscar_novas(filtro, desde, modalidades=MODALIDADES_PADRAO, progresso=None, parar=None):
+def buscar_novas(filtro, desde, modalidades=None, progresso=None, parar=None):
     """Licitações publicadas desde a data informada e ainda com prazo aberto (varredura leve)."""
     agora = datetime.now().strftime("%Y-%m-%d %H:%M")
     vistos = set()
     for uf in filtro.ufs:
-        for m in modalidades:
+        for m in modalidades or filtro.modalidades:
             base = {"dataInicial": desde.strftime("%Y%m%d"), "dataFinal": datetime.now().strftime("%Y%m%d"),
                     "codigoModalidadeContratacao": m, "uf": uf}
             for it in _paginar("publicacao", base, progresso, parar):

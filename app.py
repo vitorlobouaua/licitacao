@@ -44,7 +44,7 @@ class App:
 
         self.root = tk.Tk()
         self.root.title(NOME)
-        self.root.geometry("1180x760")
+        self.root.geometry("1240x820")
         self.root.protocol("WM_DELETE_WINDOW", self.fechar_janela)
         self._montar()
         self._carregar_config()
@@ -111,6 +111,21 @@ class App:
         ttk.Button(fo, text="Usar cidades do Sertão", command=self._cidades_sertao).grid(row=2, column=1, sticky="w", padx=6)
         ttk.Button(fo, text="Limpar cidades", command=lambda: self.txt_cidades.delete("1.0", "end")).grid(row=3, column=1, sticky="w", padx=6)
 
+        # Tipo de licitação
+        fm = ttk.LabelFrame(self.root, text="4. Tipo de licitação (Lei 14.133)", padding=(8, 4))
+        fm.pack(fill="x", padx=8, pady=(0, 6))
+        self.vars_mod = {}
+        for i, (cod, nome) in enumerate(nucleo.MODALIDADES.items()):
+            v = tk.BooleanVar(value=cod in nucleo.MODALIDADES_PADRAO)
+            ttk.Checkbutton(fm, text=nome, variable=v).grid(row=i // 7, column=i % 7, sticky="w", padx=4)
+            self.vars_mod[cod] = v
+        ttk.Label(fm, text="Registro de preços (Ata):").grid(row=2, column=0, sticky="w", padx=4, pady=(4, 0))
+        self.var_srp = tk.StringVar(value="todos")
+        for j, (val, txt) in enumerate((("todos", "Todas"), ("so_srp", "Só registro de preços / Ata"), ("sem_srp", "Sem registro de preços"))):
+            ttk.Radiobutton(fm, text=txt, value=val, variable=self.var_srp).grid(row=2, column=1 + j, sticky="w", padx=4, pady=(4, 0))
+        ttk.Label(fm, text="Tomada de preços e convite foram extintos pela Lei 14.133 e não existem no PNCP.",
+                  foreground="#777777").grid(row=2, column=4, columnspan=3, sticky="w", padx=4, pady=(4, 0))
+
         # Ações
         fa = ttk.Frame(self.root, padding=(8, 0))
         fa.pack(fill="x")
@@ -130,10 +145,10 @@ class App:
         # Tabela
         ft = ttk.Frame(self.root, padding=8)
         ft.pack(fill="both", expand=True)
-        cols = ("nova", "prazo", "municipio", "orgao", "objeto", "valor", "grupo", "modalidade")
+        cols = ("nova", "prazo", "municipio", "orgao", "objeto", "valor", "grupo", "modalidade", "srp")
         self.tree = ttk.Treeview(ft, columns=cols, show="headings")
-        for c, t, w in zip(cols, ("", "Prazo propostas", "Município/UF", "Órgão", "Objeto", "Valor (R$)", "Tipo", "Modalidade"),
-                           (40, 120, 140, 200, 420, 110, 170, 140)):
+        for c, t, w in zip(cols, ("", "Prazo propostas", "Município/UF", "Órgão", "Objeto", "Valor (R$)", "Tipo", "Modalidade", "Ata/SRP"),
+                           (40, 120, 140, 200, 400, 110, 160, 140, 60)):
             self.tree.heading(c, text=t)
             self.tree.column(c, width=w, anchor="e" if c == "valor" else "w")
         sb = ttk.Scrollbar(ft, orient="vertical", command=self.tree.yview)
@@ -158,7 +173,8 @@ class App:
         ufs = [nucleo.UFS[i] for i in self.lst_uf.curselection()]
         cidades = [c for c in self.txt_cidades.get("1.0", "end").replace("\n", ",").split(",") if c.strip()]
         extras = self.var_extras.get().split(",")
-        return nucleo.Filtro(grupos, extras, ufs, cidades, nucleo.EXCLUIR_PADRAO)
+        mods = [c for c, v in self.vars_mod.items() if v.get()]
+        return nucleo.Filtro(grupos, extras, ufs, cidades, nucleo.EXCLUIR_PADRAO, mods, self.var_srp.get())
 
     def _salvar_config(self):
         f = self._filtro()
@@ -180,6 +196,10 @@ class App:
                 if u in nucleo.UFS:
                     self.lst_uf.selection_set(nucleo.UFS.index(u))
             self.txt_cidades.insert("1.0", f.get("cidades_texto", ""))
+            if f.get("modalidades"):
+                for c, v in self.vars_mod.items():
+                    v.set(c in f["modalidades"])
+            self.var_srp.set(f.get("srp", "todos"))
         else:
             self.lst_uf.selection_set(nucleo.UFS.index("BA"))
         m = self.banco.get("monitor", {"ativo": True, "horas": 6})
@@ -235,6 +255,9 @@ class App:
         if not f.ufs:
             messagebox.showwarning(NOME, "Escolha pelo menos um estado.")
             return
+        if not [c for c, v in self.vars_mod.items() if v.get()]:
+            messagebox.showwarning(NOME, "Marque pelo menos um tipo de licitação.")
+            return
         self._salvar_config()
         self.banco.limpar()
         self.atualizar_tabela()
@@ -273,7 +296,8 @@ class App:
             f_cfg = self.banco.get("filtro")
             if not f_cfg or not f_cfg.get("grupos") and not f_cfg.get("extras"):
                 continue
-            f = nucleo.Filtro(f_cfg["grupos"], f_cfg.get("extras", []), f_cfg["ufs"], f_cfg.get("cidades", []), nucleo.EXCLUIR_PADRAO)
+            f = nucleo.Filtro(f_cfg["grupos"], f_cfg.get("extras", []), f_cfg["ufs"], f_cfg.get("cidades", []), nucleo.EXCLUIR_PADRAO,
+                             f_cfg.get("modalidades"), f_cfg.get("srp", "todos"))
             desde = datetime.fromisoformat(ultima) - timedelta(days=1) if ultima else datetime.now() - timedelta(days=3)
             novas = []
             try:
@@ -342,7 +366,7 @@ class App:
         for it in self.banco.todas():
             valor = f"{it['valor']:,.2f}".replace(",", "X").replace(".", ",").replace("X", ".") if it["valor"] else "-"
             iid = self.tree.insert("", "end", values=("NOVA" if it["nova"] else "", it["encerramento"], f"{it['municipio']}/{it['uf']}",
-                                                       it["orgao"], it["objeto"], valor, it["grupo"], it["modalidade"]),
+                                                       it["orgao"], it["objeto"], valor, it["grupo"], it["modalidade"], "Sim" if it.get("srp") else ""),
                                    tags=("nova",) if it["nova"] else ())
             self.links[iid] = it["link"]
 
@@ -365,14 +389,14 @@ class App:
         from openpyxl import Workbook
         from openpyxl.styles import Font, PatternFill
         wb = Workbook(); ws = wb.active; ws.title = "Licitações"
-        cab = ["Nova", "Prazo propostas", "Município", "UF", "Órgão", "Esfera", "Modalidade", "Tipo", "Objeto", "Valor estimado (R$)", "Edital"]
+        cab = ["Nova", "Prazo propostas", "Município", "UF", "Órgão", "Esfera", "Modalidade", "Tipo", "Ata/SRP", "Objeto", "Valor estimado (R$)", "Edital"]
         ws.append(cab)
         for c in ws[1]:
             c.font = Font(bold=True, color="FFFFFF"); c.fill = PatternFill("solid", fgColor="1F4E78")
         for it in itens:
             ws.append(["Sim" if it["nova"] else "", it["encerramento"], it["municipio"], it["uf"], it["orgao"], it["esfera"],
-                       it["modalidade"], it["grupo"], it["objeto"], it["valor"] or None, f'=HYPERLINK("{it["link"]}","Abrir")'])
-        for col, w in zip("ABCDEFGHIJK", (6, 16, 20, 5, 34, 11, 20, 24, 80, 16, 10)):
+                       it["modalidade"], it["grupo"], "Sim" if it.get("srp") else "", it["objeto"], it["valor"] or None, f'=HYPERLINK("{it["link"]}","Abrir")'])
+        for col, w in zip("ABCDEFGHIJKL", (6, 16, 20, 5, 34, 11, 20, 24, 8, 80, 16, 10)):
             ws.column_dimensions[col].width = w
         ws.freeze_panes = "A2"; ws.auto_filter.ref = ws.dimensions
         wb.save(caminho)
